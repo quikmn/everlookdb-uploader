@@ -41,6 +41,9 @@ If you have the old EverlookDB Uploader, it updates itself into this app and you
 - **The Price Feed** ("EverlookDB Auctions: Price Feed" in the addon list), only when EverlookDB Auctions is
   installed: the app keeps it filled with the latest auction prices other players uploaded. The Price Feed switch
   turns it off.
+- **EverlookDB Inventory's `Accounts.lua`**, only when EverlookDB Inventory is installed: if you play more than one
+  WoW account on this PC, the app copies what each account's characters have into it, so the addon knows every
+  character on every account. It stays on your PC; nothing is uploaded.
 
 ## Privacy
 
