@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.8.0 (2026-12-13)
 
 - Two WoW accounts on one PC? With the new EverlookDB Inventory addon installed, the app brings each account's characters into the other, so holding Shift over an item shows everything you own on both. It refreshes each time one of them logs out or reloads, and stays on your PC.
 - The app now also updates itself while its window stays open. An update waits for you to close the window, as before, but after 6 hours it also goes in while the window is minimized or behind another window. It never interrupts you while you are using the window.
