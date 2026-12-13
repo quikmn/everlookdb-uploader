@@ -12,6 +12,7 @@ mod giveaway;
 mod github;
 mod health;
 mod icons;
+mod inventory;
 mod manager;
 mod ours;
 mod report;
@@ -573,6 +574,7 @@ fn setup(app: &AppHandle, shared: Arc<Shared>, show: bool) -> tauri::Result<()> 
     });
 
     let for_shared = shared.clone();
+    let for_inventory = shared.clone();
     let handle = app.clone();
     let mut last: Option<(String, usize, Option<PathBuf>, Vec<worker::FileView>, config::Receipts)> = None;
     std::thread::spawn(move || {
@@ -604,6 +606,9 @@ fn setup(app: &AppHandle, shared: Arc<Shared>, show: bool) -> tauri::Result<()> 
             },
         )
     });
+
+    // your characters on every WoW account, for EverlookDB Inventory (inventory.rs): Accounts.lua in the addon
+    std::thread::spawn(move || inventory::run(move || for_inventory.cfg.lock().unwrap().wow_dir.clone()));
 
     if show {
         show_window(app);

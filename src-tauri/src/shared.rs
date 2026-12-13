@@ -476,7 +476,7 @@ fn ours(path: &Path) -> bool {
 }
 
 /// Writes `name` in `dir` when its content differs: a temp file, then a rename over the old one.
-fn put(dir: &Path, name: &str, content: &str) -> std::io::Result<bool> {
+pub(crate) fn put(dir: &Path, name: &str, content: &str) -> std::io::Result<bool> {
     let path = dir.join(name);
     if std::fs::read(&path).is_ok_and(|old| old == content.as_bytes()) {
         return Ok(false);

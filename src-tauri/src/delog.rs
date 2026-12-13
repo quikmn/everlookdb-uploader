@@ -62,13 +62,13 @@ impl Lua {
             _ => None,
         }
     }
-    fn num(&self) -> Option<f64> {
+    pub fn num(&self) -> Option<f64> {
         if let Lua::Num(n) = self { Some(*n) } else { None }
     }
-    fn str(&self) -> Option<&str> {
+    pub fn str(&self) -> Option<&str> {
         if let Lua::Str(s) = self { Some(s) } else { None }
     }
-    fn entries(&self) -> &[(Key, Lua)] {
+    pub fn entries(&self) -> &[(Key, Lua)] {
         if let Lua::Table(t) = self { t } else { &[] }
     }
 }
