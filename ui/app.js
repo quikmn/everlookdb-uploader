@@ -631,8 +631,8 @@ function paintOurs() {
 const OUR_PAGES = {
   everlookdb: 'https://everlookdb.com/contribute.html',
   everlookdbauctions: 'https://everlookdb.com/auctions-addon.html',
-  lattice: 'https://everlookdb.com/lattice.html',
-  latticepartyraidframes: 'https://everlookdb.com/lattice.html',
+  khaliaraidframes: 'https://everlookdb.com/khalia.html',
+  latticepartyraidframes: 'https://everlookdb.com/khalia.html', // Khalia Raid Frames under its name until 0.11.11 (the catalog keeps that id)
   whack: 'https://everlookdb.com/whack.html',
   craftcolors: 'https://everlookdb.com/craftcolors.html',
   everlookdbcrafting: 'https://everlookdb.com/everlookdb-crafting.html',
