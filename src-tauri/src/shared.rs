@@ -181,7 +181,7 @@ pub fn pick(list: &Value, wanted: &BTreeMap<String, BTreeSet<String>>) -> Vec<St
     out
 }
 
-fn key_ok(key: &str) -> bool {
+pub fn key_ok(key: &str) -> bool {
     !key.is_empty() && key.len() <= 80 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
@@ -270,6 +270,8 @@ pub struct House {
     pub rows: Vec<(String, String)>,
     /// (item, daily lows "28,,30": the first is first_day, empty = no price that day)
     pub lows: Vec<(i64, String)>,
+    /// (item, daily market values, the same form as `lows`); empty from a server without them
+    pub mkt: Vec<(i64, String)>,
 }
 
 /// Printable text for a Lua string and a row field: no control characters, WoW escape bars, quotes, backslashes
@@ -290,7 +292,9 @@ fn price(v: &Value) -> Option<Option<i64>> {
     int_in(v, 0, MAX_PRICE).map(Some)
 }
 
-fn row_of(r: &Value) -> Option<(String, String)> {
+/// One row of the compact body, with its market value (`row_mv`, beside `rows`) when the server sends one: the row
+/// text then ends in ",name,mv" (the name empty for a plain item), as EverlookDB Auctions' own layout-4 rows do.
+fn row_of(r: &Value, mv: Option<&Value>) -> Option<(String, String)> {
     let a = r.as_array()?;
     if a.len() != 14 && a.len() != 15 {
         return None;
@@ -313,9 +317,15 @@ fn row_of(r: &Value) -> Option<(String, String)> {
         text.push_str(&format!(",{c}"));
     }
     text.push_str(&format!(",{}", f(min_bid)));
-    if let Some(name) = a.get(14).and_then(Value::as_str).map(|s| clean(s, 100)).filter(|s| !s.is_empty() && suffix != 0) {
-        text.push(',');
-        text.push_str(&name);
+    let name = a.get(14).and_then(Value::as_str).map(|s| clean(s, 100)).filter(|s| !s.is_empty() && suffix != 0);
+    match mv.and_then(price).flatten().filter(|m| *m >= 1) {
+        Some(m) => text.push_str(&format!(",{},{m}", name.unwrap_or_default())),
+        None => {
+            if let Some(name) = name {
+                text.push(',');
+                text.push_str(&name);
+            }
+        }
     }
     Some((format!("{id}:{suffix}"), text))
 }
@@ -347,11 +357,14 @@ pub fn parse(v: &Value, key: &str, now: i64) -> Result<House, String> {
     let region = v["region"].as_str().map(|s| clean(s, 8)).unwrap_or_default();
     let at = int_in(&v["at"], 1_500_000_000, now + 3600).ok_or("bad time")?;
     let first_day = int_in(&v["first_day"], 10_000, 100_000).ok_or("bad first day")?;
-    let rows: Vec<(String, String)> = v["rows"].as_array().into_iter().flatten().take(MAX_ROWS).filter_map(row_of).collect();
+    let mvs = v["row_mv"].as_array();
+    let rows: Vec<(String, String)> =
+        v["rows"].as_array().into_iter().flatten().take(MAX_ROWS).enumerate().filter_map(|(i, r)| row_of(r, mvs.and_then(|m| m.get(i)))).collect();
     if rows.is_empty() {
         return Err("no rows".into());
     }
     let lows = v["lows"].as_array().into_iter().flatten().take(MAX_SERIES).filter_map(lows_of).collect();
+    let mkt = v["mkt"].as_array().into_iter().flatten().take(MAX_SERIES).filter_map(lows_of).collect();
     Ok(House {
         key: key.to_string(),
         region,
@@ -363,6 +376,7 @@ pub fn parse(v: &Value, key: &str, now: i64) -> Result<House, String> {
         first_day,
         rows,
         lows,
+        mkt,
     })
 }
 
@@ -449,6 +463,15 @@ pub fn house_lua(h: &House) -> String {
     for (id, l) in &h.lows {
         s.push_str(&format!("    [{id}] = \"{l}\",\n"));
     }
+    if !h.mkt.is_empty() {
+        s.push_str("  },
+  mkt = {
+");
+        for (id, l) in &h.mkt {
+            s.push_str(&format!("    [{id}] = \"{l}\",
+"));
+        }
+    }
     s.push_str("  },\n}\n");
     s
 }
@@ -514,12 +537,13 @@ fn prune(dir: &Path, keep: &[String]) -> std::io::Result<bool> {
 /// shipped empty copy when that is what is there. Writes only files whose content changed and removes only house
 /// files the app wrote earlier. Returns whether anything changed.
 pub fn write_addon(addons: &Path, houses: &[&House], now: i64) -> std::io::Result<bool> {
-    write_feed(addons, houses, None, now)
+    write_feed(addons, houses, &[], now)
 }
 
-/// `write_addon`, with the players' disenchant odds (DEOdds.lua, see delog.rs) when there are any; without them an
-/// earlier DEOdds.lua the app wrote is removed.
-pub fn write_feed(addons: &Path, houses: &[&House], odds: Option<&str>, now: i64) -> std::io::Result<bool> {
+/// `write_addon`, with the players' crowd files when there are any: (file name, content), the disenchant odds
+/// (DEOdds.lua, see delog.rs) and the sale rates (SaleRates.lua, see salerate.rs). One the app wrote earlier that isn't
+/// in `extras` is removed.
+pub fn write_feed(addons: &Path, houses: &[&House], extras: &[(&str, &str)], now: i64) -> std::io::Result<bool> {
     let dir = addons.join(FOLDER);
     std::fs::create_dir_all(&dir)?;
     let mut changed = false;
@@ -527,9 +551,9 @@ pub fn write_feed(addons: &Path, houses: &[&House], odds: Option<&str>, now: i64
     for h in houses {
         changed |= put(&dir, &file_of(&h.key), &house_lua(h))?;
     }
-    if let Some(o) = odds {
-        changed |= put(&dir, ODDS_FILE, o)?;
-        names.push(ODDS_FILE.to_string());
+    for (file, text) in extras {
+        changed |= put(&dir, file, text)?;
+        names.push(file.to_string());
     }
     // Shared.lua's time only moves when a house file did, so an unchanged poll writes nothing at all; the empty copy's
     // Shared.lua (after a CurseForge update, or the feed was off) is replaced
@@ -774,34 +798,44 @@ fn unix_now() -> i64 {
     chrono::Utc::now().timestamp()
 }
 
-/// GET /api/v1/crowd/disenchant with the ETag we have: Some(odds) when there is a new answer, None when it is the
-/// same (304) or the server doesn't have it yet (404).
-fn fetch_odds(http: &reqwest::blocking::Client, server: &str, etag: Option<&str>) -> Result<Option<Odds>, Fail> {
-    let a = get(http, &format!("{server}/api/v1/crowd/disenchant"), etag)?;
+/// One crowd file the Price Feed writes next to the houses: the server path it comes from, the file, the global it
+/// sets, its cache file and how the server's answer becomes the file.
+struct Crowd {
+    path: &'static str,
+    file: &'static str,
+    global: &'static str,
+    cache: &'static str,
+    lua: fn(&Value, &str) -> Option<String>,
+    what: &'static str,
+}
+
+const ODDS: Crowd = Crowd { path: "/api/v1/crowd/disenchant", file: ODDS_FILE, global: "EverlookDB_DEOdds = ", cache: "deodds.json", lua: crate::delog::odds_lua, what: "disenchant odds" };
+const RATES: Crowd = Crowd { path: "/api/v1/crowd/sales", file: crate::salerate::RATES_FILE, global: "EverlookDB_SaleRates = ", cache: "salerates.json", lua: crate::salerate::rates_lua, what: "sale rates" };
+
+/// GET one crowd file's answer with the ETag we have: Some when there is a new answer, None when it is the same (304)
+/// or the server doesn't have it yet (404).
+fn fetch_crowd(http: &reqwest::blocking::Client, server: &str, c: &Crowd, etag: Option<&str>) -> Result<Option<Odds>, Fail> {
+    let a = get(http, &format!("{server}{}", c.path), etag)?;
     match a.code {
         304 | 404 | 405 => Ok(None),
         200 => {
             let v: Value = serde_json::from_slice(&a.body).map_err(|_| Fail::new("a bad answer"))?;
-            let lua = crate::delog::odds_lua(&v, MARK).ok_or_else(|| Fail::new("a bad answer"))?;
+            let lua = (c.lua)(&v, MARK).ok_or_else(|| Fail::new("a bad answer"))?;
             Ok(Some(Odds { lua, etag: a.etag }))
         }
         _ => Err(fail_of(&a)),
     }
 }
 
-fn odds_path() -> PathBuf {
-    config::cache_dir().join("deodds.json")
-}
-
-/// The odds kept from an earlier run (checked again on the way in).
-fn load_odds() -> Option<Odds> {
-    let v: Value = serde_json::from_slice(&std::fs::read(odds_path()).ok()?).ok()?;
-    let lua = v["lua"].as_str().filter(|l| l.starts_with(MARK) && l.contains("EverlookDB_DEOdds = "))?.to_string();
+/// A crowd file kept from an earlier run (checked again on the way in).
+fn load_crowd(c: &Crowd) -> Option<Odds> {
+    let v: Value = serde_json::from_slice(&std::fs::read(config::cache_dir().join(c.cache)).ok()?).ok()?;
+    let lua = v["lua"].as_str().filter(|l| l.starts_with(MARK) && l.contains(c.global))?.to_string();
     Some(Odds { lua, etag: v["etag"].as_str().map(str::to_string) })
 }
 
-fn save_odds(o: &Odds) {
-    let p = odds_path();
+fn save_crowd(c: &Crowd, o: &Odds) {
+    let p = config::cache_dir().join(c.cache);
     let _ = std::fs::create_dir_all(p.parent().unwrap());
     let tmp = p.with_extension("json.tmp");
     if std::fs::write(&tmp, serde_json::to_vec(&serde_json::json!({ "etag": o.etag, "lua": o.lua })).unwrap_or_default()).is_ok() {
@@ -832,6 +866,9 @@ pub struct Poller {
     /// the players' disenchant odds (DEOdds.lua), and when they were last asked
     odds: Option<Odds>,
     odds_asked: Option<Instant>,
+    /// the players' sale rates (SaleRates.lua), and when they were last asked
+    rates: Option<Odds>,
+    rates_asked: Option<Instant>,
     /// the houses the site fills hourly by itself (`hourly`), from the last list
     hourly: BTreeSet<String>,
     /// houses we hold that the site stopped listing or answered 404 for, and since when (unix seconds)
@@ -856,24 +893,24 @@ struct Odds {
 struct Written {
     toc: String,
     keys: Vec<String>,
-    /// DEOdds.lua was written too
-    odds: bool,
+    /// the crowd files written too (DEOdds.lua, SaleRates.lua)
+    extras: Vec<String>,
 }
 
 /// Writes the houses again when the folder no longer holds what was `last` written (its .toc changed, or a house
 /// file is gone); what it wrote then, or None when nothing needed doing.
-fn restore(addons: &Path, last: &Written, houses: &BTreeMap<String, (House, Option<String>)>, odds: Option<&str>) -> std::io::Result<Option<Written>> {
+fn restore(addons: &Path, last: &Written, houses: &BTreeMap<String, (House, Option<String>)>, extras: &[(&str, &str)]) -> std::io::Result<Option<Written>> {
     let dir = addons.join(FOLDER);
-    if read_toc(addons) == last.toc && last.keys.iter().all(|k| dir.join(file_of(k)).is_file()) && (!last.odds || dir.join(ODDS_FILE).is_file()) {
+    if read_toc(addons) == last.toc && last.keys.iter().all(|k| dir.join(file_of(k)).is_file()) && last.extras.iter().all(|f| dir.join(f).is_file()) {
         return Ok(None);
     }
     let list: Vec<&House> = last.keys.iter().filter_map(|k| houses.get(k).map(|h| &h.0)).collect();
-    let odds = odds.filter(|_| last.odds);
-    if list.is_empty() && odds.is_none() {
+    let extras: Vec<(&str, &str)> = extras.iter().filter(|(f, _)| last.extras.iter().any(|x| x == f)).copied().collect();
+    if list.is_empty() && extras.is_empty() {
         return Ok(None);
     }
-    write_feed(addons, &list, odds, unix_now())?;
-    Ok(Some(Written { toc: read_toc(addons), keys: list.iter().map(|h| h.key.clone()).collect(), odds: odds.is_some() }))
+    write_feed(addons, &list, &extras, unix_now())?;
+    Ok(Some(Written { toc: read_toc(addons), keys: list.iter().map(|h| h.key.clone()).collect(), extras: extras.iter().map(|(f, _)| f.to_string()).collect() }))
 }
 
 fn read_toc(addons: &Path) -> String {
@@ -902,6 +939,8 @@ impl Poller {
             quiet_logged: None,
             odds: None,
             odds_asked: None,
+            rates: None,
+            rates_asked: None,
             hourly: BTreeSet::new(),
             absent: BTreeMap::new(),
             beat_at: None,
@@ -922,7 +961,8 @@ impl Poller {
     pub fn check(&mut self, forever: &Path) -> bool {
         let Some(last) = &self.last else { return false };
         let addons = forever.join("Interface").join("AddOns");
-        match restore(&addons, last, &self.houses, self.odds.as_ref().map(|o| o.lua.as_str())) {
+        let extras = self.extras();
+        match restore(&addons, last, &self.houses, &extras) {
             Ok(Some(w)) => {
                 config::log(&format!("price feed: {FOLDER} was replaced (an addon update?); wrote its {} houses again", w.keys.len()));
                 self.last = Some(w);
@@ -932,6 +972,47 @@ impl Poller {
             Err(e) => {
                 config::log(&format!("price feed: can't write {FOLDER} again: {e}"));
                 self.last = None;
+                false
+            }
+        }
+    }
+
+    /// The crowd files to write next to the houses: (file, content).
+    fn extras(&self) -> Vec<(&'static str, &str)> {
+        let mut out = vec![];
+        if let Some(o) = &self.odds {
+            out.push((ODDS.file, o.lua.as_str()));
+        }
+        if let Some(r) = &self.rates {
+            out.push((RATES.file, r.lua.as_str()));
+        }
+        out
+    }
+
+    /// One crowd file, asked every LIST_EVERY with its ETag; whether it changed.
+    fn crowd(&mut self, c: &Crowd) -> bool {
+        let is_rates = c.file == RATES.file;
+        let (have, asked) = if is_rates { (&mut self.rates, &mut self.rates_asked) } else { (&mut self.odds, &mut self.odds_asked) };
+        if have.is_none() {
+            *have = load_crowd(c);
+        }
+        if asked.is_some_and(|t| t.elapsed() < LIST_EVERY) {
+            return false;
+        }
+        *asked = Some(Instant::now());
+        match fetch_crowd(&self.http, &self.server, c, have.as_ref().and_then(|o| o.etag.as_deref())) {
+            Ok(Some(o)) => {
+                let changed = have.as_ref().map(|x| &x.lua) != Some(&o.lua);
+                if changed {
+                    config::log(&format!("price feed: new {}", c.what));
+                }
+                save_crowd(c, &o);
+                *have = Some(o);
+                changed
+            }
+            Ok(None) => false,
+            Err(e) => {
+                config::log(&format!("price feed: {} not fetched ({}); trying again in 15 min", c.what, e.msg));
                 false
             }
         }
@@ -1108,39 +1189,27 @@ impl Poller {
                 }
             }
         }
-        // the players' disenchant odds: every LIST_EVERY, with the ETag (a failure only waits for the next time)
-        if self.odds.is_none() {
-            self.odds = load_odds();
+        // the players' disenchant odds and sale rates: every LIST_EVERY, with the ETag (a failure only waits for the
+        // next time)
+        if error.as_ref().is_none_or(|e| !e.stop) {
+            changed |= self.crowd(&ODDS);
+            changed |= self.crowd(&RATES);
         }
-        if error.as_ref().is_none_or(|e| !e.stop) && self.odds_asked.is_none_or(|t| t.elapsed() >= LIST_EVERY) {
-            self.odds_asked = Some(Instant::now());
-            match fetch_odds(&self.http, &self.server, self.odds.as_ref().and_then(|o| o.etag.as_deref())) {
-                Ok(Some(o)) => {
-                    if self.odds.as_ref().map(|x| &x.lua) != Some(&o.lua) {
-                        config::log("price feed: new disenchant odds");
-                        changed = true;
-                    }
-                    save_odds(&o);
-                    self.odds = Some(o);
-                }
-                Ok(None) => {}
-                Err(e) => config::log(&format!("price feed: disenchant odds not fetched ({}); trying again in 15 min", e.msg)),
-            }
-        }
-        let odds = self.odds.as_ref().map(|o| o.lua.as_str());
+        let extras = self.extras();
+        let extra_names: Vec<String> = extras.iter().map(|(f, _)| f.to_string()).collect();
         let list: Vec<&House> = keys.iter().filter_map(|k| self.houses.get(k).map(|h| &h.0)).collect();
         let names: Vec<String> = list.iter().map(|h| h.key.clone()).collect();
         // nothing moved since the last write: nothing is written, not even compared (check() puts back a folder an
         // addon update replaced)
-        let unchanged = !changed && self.last.as_ref().is_some_and(|w| w.keys == names && w.odds == odds.is_some());
+        let unchanged = !changed && self.last.as_ref().is_some_and(|w| w.keys == names && w.extras == extra_names);
         let write = if unchanged {
             Ok(false)
-        } else if list.is_empty() && odds.is_none() {
+        } else if list.is_empty() && extras.is_empty() {
             self.last = None;
             write_stub(&addons)
         } else {
-            let w = write_feed(&addons, &list, odds, now);
-            self.last = w.is_ok().then(|| Written { toc: read_toc(&addons), keys: names.clone(), odds: odds.is_some() });
+            let w = write_feed(&addons, &list, &extras, now);
+            self.last = w.is_ok().then(|| Written { toc: read_toc(&addons), keys: names.clone(), extras: extra_names.clone() });
             w
         };
         let mut wrote = false;
@@ -1220,32 +1289,42 @@ impl Poller {
 
 /// A house back in the compact form, for the cache (parse() reads it again at the next start).
 fn body_of(h: &House) -> Value {
+    let num = |s: &str| -> Value { s.parse::<i64>().map(Value::from).unwrap_or(Value::Null) };
+    let mut row_mv: Vec<Value> = vec![];
     let rows: Vec<Value> = h
         .rows
         .iter()
         .filter_map(|(k, r)| {
             let (id, sfx) = k.split_once(':')?;
-            let f: Vec<&str> = r.splitn(13, ',').collect();
-            let num = |s: &str| -> Value { s.parse::<i64>().map(Value::from).unwrap_or(Value::Null) };
+            // 12 numbers, then the name (13th), then the market value (14th)
+            let f: Vec<&str> = r.split(',').collect();
             let mut a: Vec<Value> = vec![num(id), num(sfx)];
             a.extend(f.iter().take(12).map(|s| num(s)));
-            if let Some(n) = f.get(12) {
+            if let Some(n) = f.get(12).filter(|n| !n.is_empty()) {
                 a.push(Value::from(*n));
             }
+            row_mv.push(f.get(13).map_or(Value::Null, |m| num(m)));
             Some(Value::Array(a))
         })
         .collect();
-    let lows: Vec<Value> = h
-        .lows
-        .iter()
-        .map(|(id, l)| {
-            let mut a = vec![Value::from(*id)];
-            a.extend(l.split(',').map(|s| s.parse::<i64>().map(Value::from).unwrap_or(Value::Null)));
-            Value::Array(a)
-        })
-        .collect();
-    serde_json::json!({ "v": 1, "key": h.key, "region": h.region, "realm": h.realm, "realm_id": h.realm_id, "side": h.side,
-        "at": h.at, "auctions": h.auctions, "first_day": h.first_day, "rows": rows, "lows": lows })
+    let series = |list: &[(i64, String)]| -> Vec<Value> {
+        list.iter()
+            .map(|(id, l)| {
+                let mut a = vec![Value::from(*id)];
+                a.extend(l.split(',').map(num));
+                Value::Array(a)
+            })
+            .collect()
+    };
+    let mut v = serde_json::json!({ "v": 1, "key": h.key, "region": h.region, "realm": h.realm, "realm_id": h.realm_id, "side": h.side,
+        "at": h.at, "auctions": h.auctions, "first_day": h.first_day, "rows": rows, "lows": series(&h.lows) });
+    if row_mv.iter().any(|m| !m.is_null()) {
+        v["row_mv"] = Value::Array(row_mv);
+    }
+    if !h.mkt.is_empty() {
+        v["mkt"] = Value::Array(series(&h.mkt));
+    }
+    v
 }
 
 /// The shared-prices thread: checks at start, about once a minute (later after errors: 2, 4, 8, 15 minutes, or what
@@ -1320,6 +1399,30 @@ mod tests {
         assert!(parse(&b, "EU-4-Alliance", 1_795_000_100).is_err());
         // the cache form reads back the same
         assert_eq!(parse(&body_of(&h), "EU-4-Alliance", 1_795_000_100).unwrap(), h);
+    }
+
+    #[test]
+    fn reads_market_values_when_the_server_sends_them() {
+        let mut b = body(1_795_000_000);
+        b["row_mv"] = json!([30, 3230, 5, 6]);
+        b["mkt"] = json!([[2589, 29, null, 31], [7, "x"]]);
+        let h = parse(&b, "EU-4-Alliance", 1_795_000_100).unwrap();
+        // ",name,mv": the name empty for a plain item, as the addon's own layout-4 rows
+        assert_eq!(h.rows[0].1, "28,30,31,15710,424,0,3,10,20,100,294,20,,30");
+        assert_eq!(h.rows[1].1, "3222,3222,3300,3,3,0,0,0,1,1,1,3000,Bracers of the Eagle cffff0000red,3230");
+        assert_eq!(h.mkt, vec![(2589, "29,,31".into())]);
+        let lua = house_lua(&h);
+        assert!(lua.contains("  mkt = {
+    [2589] = \"29,,31\",
+  },
+}
+"), "{lua}");
+        assert_eq!(parse(&body_of(&h), "EU-4-Alliance", 1_795_000_100).unwrap(), h, "the cache keeps them");
+        // a bad or missing value leaves the row as before; a feed without them has no mkt table
+        b["row_mv"] = json!(["x"]);
+        let h2 = parse(&b, "EU-4-Alliance", 1_795_000_100).unwrap();
+        assert_eq!(h2.rows[0].1, "28,30,31,15710,424,0,3,10,20,100,294,20");
+        assert!(!house_lua(&parse(&body(1_795_000_000), "EU-4-Alliance", 1_795_000_100).unwrap()).contains("mkt"));
     }
 
     #[test]
@@ -1429,8 +1532,8 @@ mod tests {
         let mut houses = BTreeMap::new();
         houses.insert(h.key.clone(), (h.clone(), None));
         write_addon(&addons, &[&h], 100).unwrap();
-        let mut last = Written { toc: read_toc(&addons), keys: vec![h.key.clone()], odds: false };
-        let mut check = || match restore(&addons, &last, &houses, None).unwrap() {
+        let mut last = Written { toc: read_toc(&addons), keys: vec![h.key.clone()], extras: vec![] };
+        let mut check = || match restore(&addons, &last, &houses, &[]).unwrap() {
             Some(w) => {
                 last = w;
                 true
@@ -1499,23 +1602,23 @@ mod tests {
         let dir = addons.join(FOLDER);
         let h = parse(&body(1_795_000_000), "EU-4-Alliance", 1_795_000_100).unwrap();
         let odds = crate::delog::odds_lua(&json!({ "v": 1, "updated": 5, "kinds": { "4:2:25": { "n": 9, "mats": { "10940": { "p": 1.0, "c": 2.0 } } } }, "items": {} }), MARK).unwrap();
-        assert!(write_feed(&addons, &[&h], Some(&odds), 100).unwrap());
+        assert!(write_feed(&addons, &[&h], &[(ODDS_FILE, &odds)], 100).unwrap());
         assert_eq!(std::fs::read_to_string(dir.join(ODDS_FILE)).unwrap(), odds);
         assert!(read_toc(&addons).ends_with("Shared.lua\nEU-4-Alliance.lua\nDEOdds.lua\n"), "{}", read_toc(&addons));
-        assert!(!write_feed(&addons, &[&h], Some(&odds), 200).unwrap(), "unchanged: nothing written");
+        assert!(!write_feed(&addons, &[&h], &[(ODDS_FILE, &odds)], 200).unwrap(), "unchanged: nothing written");
         // odds only, no houses
-        assert!(write_feed(&addons, &[], Some(&odds), 300).unwrap());
+        assert!(write_feed(&addons, &[], &[(ODDS_FILE, &odds)], 300).unwrap());
         assert!(!dir.join("EU-4-Alliance.lua").exists() && dir.join(ODDS_FILE).is_file());
         // an addon update brings back the empty copy: the odds are written again
-        let last = Written { toc: read_toc(&addons), keys: vec![], odds: true };
+        let last = Written { toc: read_toc(&addons), keys: vec![], extras: vec![ODDS_FILE.to_string()] };
         install_stub(&addons);
         std::fs::remove_file(dir.join(ODDS_FILE)).ok();
-        assert!(restore(&addons, &last, &BTreeMap::new(), Some(&odds)).unwrap().is_some());
+        assert!(restore(&addons, &last, &BTreeMap::new(), &[(ODDS_FILE, &odds)]).unwrap().is_some());
         assert!(dir.join(ODDS_FILE).is_file() && read_toc(&addons).ends_with("Shared.lua\nDEOdds.lua\n"));
         // without odds the app's DEOdds.lua goes; the stub removes it too
-        assert!(write_feed(&addons, &[&h], None, 400).unwrap());
+        assert!(write_feed(&addons, &[&h], &[], 400).unwrap());
         assert!(!dir.join(ODDS_FILE).exists() && !read_toc(&addons).contains("DEOdds"));
-        write_feed(&addons, &[&h], Some(&odds), 500).unwrap();
+        write_feed(&addons, &[&h], &[(ODDS_FILE, &odds)], 500).unwrap();
         assert!(write_stub(&addons).unwrap());
         assert!(!dir.join(ODDS_FILE).exists());
         assert!(dir.join("README.md").is_file(), "the CurseForge files stay");
@@ -1666,9 +1769,9 @@ mod tests {
         let dir = addons.join(FOLDER);
         let minute = Duration::from_secs(55)..=Duration::from_secs(60);
 
-        // the first check: the list, the versions, the house, the disenchant odds (none on this server); written
+        // the first check: the list, the versions, the house, the disenchant odds and sale rates (none on this server); written
         let (view, wait) = p.refresh(&root, true);
-        assert_eq!(take_log(), ["/api/v1/auctions", "/api/v1/auctions/versions?houses=EU-4-Alliance", "/api/v1/auctions/house/EU-4-Alliance/compact", "/api/v1/crowd/disenchant"]);
+        assert_eq!(take_log(), ["/api/v1/auctions", "/api/v1/auctions/versions?houses=EU-4-Alliance", "/api/v1/auctions/house/EU-4-Alliance/compact", "/api/v1/crowd/disenchant", "/api/v1/crowd/sales"]);
         assert!(minute.contains(&wait), "{wait:?}");
         assert_eq!((view.houses.len(), view.note.clone()), (1, None));
         assert!(dir.join("EU-4-Alliance.lua").is_file());

@@ -158,6 +158,10 @@ pub struct Config {
     /// "<server>|<file path>" -> the time of the newest logged disenchant the server took from that file
     #[serde(default)]
     pub de_sent: BTreeMap<String, i64>,
+    /// "<server>|<file path>" -> the newest finish time of the finished auctions the server took from that file
+    /// (salerate.rs)
+    #[serde(default)]
+    pub sale_sent: BTreeMap<String, i64>,
     /// "Freeze": addons the player said never to update, per install (its flavor folder) -> their main folder
     /// names (folder names stay the same from version to version). See manager::list and manager::install.
     #[serde(default)]
@@ -264,7 +268,7 @@ fn yes() -> bool {
 
 impl Default for Config {
     fn default() -> Self {
-        Config { wow_dir: None, paused: false, done: BTreeMap::new(), last_status: None, uploads: BTreeMap::new(), extra_roots: Vec::new(), auto_update: true, auto_update_chosen: false, app_auto_update: true, app_auto_update_chosen: false, recent_updates: Vec::new(), selected: None, receipts: Receipts::default(), autostart_decided: false, github_repos: Vec::new(), window: None, shared_prices: true, ours_card_dismissed: false, crowd_secret: String::new(), de_sent: BTreeMap::new(), frozen: BTreeMap::new() }
+        Config { wow_dir: None, paused: false, done: BTreeMap::new(), last_status: None, uploads: BTreeMap::new(), extra_roots: Vec::new(), auto_update: true, auto_update_chosen: false, app_auto_update: true, app_auto_update_chosen: false, recent_updates: Vec::new(), selected: None, receipts: Receipts::default(), autostart_decided: false, github_repos: Vec::new(), window: None, shared_prices: true, ours_card_dismissed: false, crowd_secret: String::new(), de_sent: BTreeMap::new(), sale_sent: BTreeMap::new(), frozen: BTreeMap::new() }
     }
 }
 
