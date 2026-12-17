@@ -29,6 +29,7 @@ pub const SITE_DOWN: &str = "Can't reach everlookdb.com right now. Your data is 
 pub enum Job {
     Uploads,
     Disenchants,
+    Sales,
     PriceFeed,
     Catalog,
     AddonUpdates,
@@ -44,7 +45,7 @@ impl Job {
     /// Where it belongs: two jobs of one place make one line.
     pub fn place(self) -> &'static str {
         match self {
-            Job::Uploads | Job::Disenchants => "uploads",
+            Job::Uploads | Job::Disenchants | Job::Sales => "uploads",
             Job::PriceFeed => "price-feed",
             Job::Catalog | Job::AddonUpdates => "addons",
             Job::AppUpdate => "app",
@@ -55,6 +56,7 @@ impl Job {
         match self {
             Job::Uploads => "Uploads",
             Job::Disenchants => "Sending disenchants",
+            Job::Sales => "Sending how your auctions ended",
             Job::PriceFeed => "The Price Feed",
             Job::Catalog => "The addon list",
             Job::AddonUpdates => "Automatic addon updates",
@@ -65,7 +67,7 @@ impl Job {
     /// The line when only this job can't reach its server.
     fn down_text(self) -> &'static str {
         match self {
-            Job::Uploads | Job::Disenchants => "Can't reach everlookdb.com right now. Your files are kept and sent when it's back.",
+            Job::Uploads | Job::Disenchants | Job::Sales => "Can't reach everlookdb.com right now. Your files are kept and sent when it's back.",
             Job::PriceFeed => "Can't reach everlookdb.com right now. The prices you have stay in the game; new ones come when it's back.",
             Job::Catalog => "Can't reach everlookdb.com right now, so this is the addon list from last time.",
             Job::AddonUpdates => "Addon updates can't be downloaded right now. EverlookDB keeps trying by itself.",

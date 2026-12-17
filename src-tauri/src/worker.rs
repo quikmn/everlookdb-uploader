@@ -9,7 +9,8 @@
 // server refused (its reason is information, not an error) is shown quietly and sent again when it changes (some
 // refusals also hourly). A problem on this PC (too large, can't be read) is shown at once.
 //
-// Privacy: the request body is the file's bytes (gzip-compressed for auction files) and nothing else. The file
+// Privacy: the request body is the file's bytes (gzip-compressed for auction files, and without EverlookDB Auctions'
+// income ledger, whose finished auctions go stripped through salerate.rs) and nothing else. The file
 // path (which holds the account folder name) is only used locally; the window and the log name a file by what it
 // is ("Auctions", "Game data") and, with several accounts, by number, never by the account's name.
 
@@ -439,6 +440,18 @@ pub fn upload(http: &reqwest::blocking::Client, server: &str, bytes: &[u8], comp
 // ---------------------------------------------------------------------------------------------------------------
 // Watching
 
+/// An auctions file as it is uploaded: without the income ledger (EverlookAuctionsDB.ledger). A file the reader can't
+/// get through goes as it is (the server reads it the same way, and the ledger holds no names).
+fn without_ledger<'a>(bytes: &'a [u8], label: &str) -> std::borrow::Cow<'a, [u8]> {
+    match crate::delog::without(bytes, &crate::delog::AUCTIONS_GLOBALS, "ledger") {
+        Some(b) => std::borrow::Cow::Owned(b),
+        None => {
+            config::log(&format!("{label}: couldn't leave the income ledger out of the upload; sent as it is"));
+            std::borrow::Cow::Borrowed(bytes)
+        }
+    }
+}
+
 fn sha256(bytes: &[u8]) -> String {
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -604,6 +617,7 @@ impl Watcher {
             }
             if is_auctions(f) {
                 self.disenchants(f, &bytes, label);
+                self.sales(f, &bytes, label);
             }
             let t = self.tracks.entry(f.clone()).or_default();
             let hash = sha256(&bytes);
@@ -617,7 +631,9 @@ impl Watcher {
             let at = unix_now();
             t.seen = Some(sig);
             UPLOADING.store(true, std::sync::atomic::Ordering::SeqCst);
-            let outcome = upload(&self.http, &self.shared.server, &bytes, is_auctions(f));
+            // the income ledger never goes up with the scans (its finished auctions go, stripped, through sales())
+            let sent = if is_auctions(f) { without_ledger(&bytes, label) } else { std::borrow::Cow::Borrowed(&bytes[..]) };
+            let outcome = upload(&self.http, &self.shared.server, &sent, is_auctions(f));
             UPLOADING.store(false, std::sync::atomic::Ordering::SeqCst);
             if !matches!(outcome, Outcome::Busy(_) | Outcome::Failed(_)) {
                 // the server answered: not a trouble, whatever it said
@@ -760,6 +776,47 @@ impl Watcher {
         }
         if new + known + refused > 0 {
             config::log(&format!("{label}: disenchants sent: {new} new, {known} already there, {refused} not taken"));
+        }
+    }
+
+    /// The finished auctions of EverlookDB Auctions' income ledger in this file that the server may not have yet
+    /// (salerate.rs), in batches; how far it took them is remembered, the rest is tried again later.
+    fn sales(&mut self, f: &Path, bytes: &[u8], label: &str) {
+        let all = crate::salerate::parse(bytes, unix_now());
+        if all.is_empty() {
+            return;
+        }
+        let k = key(&self.shared.server, f);
+        let (mark, secret) = {
+            let mut c = self.shared.cfg.lock().unwrap();
+            if c.crowd_secret.len() < 32 {
+                c.crowd_secret = crate::delog::new_secret();
+                c.save();
+            }
+            (c.sale_sent.get(&k).copied().unwrap_or(0), c.crowd_secret.clone())
+        };
+        let todo = crate::salerate::pending(&all, mark);
+        let (mut new, mut known, mut refused) = (0, 0, 0);
+        for b in todo.chunks(crate::salerate::BATCH) {
+            match crate::salerate::send(&self.http, &self.shared.server, &crate::salerate::body(&secret, b)) {
+                crate::delog::Sent::Ok(a, k2, r) => {
+                    health::ok(Job::Sales, label);
+                    (new, known, refused) = (new + a, known + k2, refused + r);
+                    let last = b.iter().map(|o| o.fin).max().unwrap_or(mark).max(mark);
+                    let mut c = self.shared.cfg.lock().unwrap();
+                    c.sale_sent.insert(k.clone(), last);
+                    c.save();
+                }
+                crate::delog::Sent::Later(trouble) => {
+                    config::log(&format!("{label}: finished auctions not sent ({}); trying again in 15 min", trouble_text(&trouble)));
+                    health::fail(Job::Sales, label, trouble);
+                    self.de_retry.insert(f.to_path_buf(), Instant::now() + DE_RETRY);
+                    break;
+                }
+            }
+        }
+        if new + refused > 0 {
+            config::log(&format!("{label}: finished auctions sent: {new} new, {known} already there, {refused} not taken"));
         }
     }
 

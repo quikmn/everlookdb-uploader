@@ -16,6 +16,7 @@ mod inventory;
 mod manager;
 mod ours;
 mod report;
+mod salerate;
 mod shared;
 mod worker;
 mod wow;

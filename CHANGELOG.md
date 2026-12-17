@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- How fast items sell: the Price Feed now also brings EverlookDB Auctions how many of an item sell a day on your auction house and how much of what is posted sells, from the auctions EverlookDB players posted. Your part goes without your name or characters, only the item, price and how it ended.
+- Your auction uploads no longer carry your income log; only the scans go up.
+- The Price Feed also brings each item's market value, for EverlookDB Auctions' newest version.
+
 ## v0.8.0 (2026-12-13)
 
 - Two WoW accounts on one PC? With the new EverlookDB Inventory addon installed, the app brings each account's characters into the other, so holding Shift over an item shows everything you own on both. It refreshes each time one of them logs out or reloads, and stays on your PC.

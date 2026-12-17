@@ -316,6 +316,68 @@ pub fn find(bytes: &[u8], globals: &[&str], key: &str) -> Option<Lua> {
     }
 }
 
+/// The file with every `<global>.<key> = ...` entry of `globals` cut out (the rest byte for byte as it was), for an
+/// upload that must not carry that part. None when the file can't be read up to the end; the caller then sends
+/// nothing rather than the whole file.
+pub fn without(bytes: &[u8], globals: &[&str], key: &str) -> Option<Vec<u8>> {
+    let mut r = Reader { b: bytes, i: 0 };
+    let mut cuts: Vec<(usize, usize)> = vec![];
+    loop {
+        r.ws();
+        if r.peek().is_none() {
+            break;
+        }
+        let name = r.name()?;
+        if !r.eat(b'=') {
+            return None;
+        }
+        r.ws();
+        if !globals.contains(&name) || r.peek() != Some(b'{') {
+            r.value(false, 0)?;
+            continue;
+        }
+        r.i += 1;
+        loop {
+            if r.eat(b'}') {
+                break;
+            }
+            r.ws();
+            let start = r.i;
+            let k = if r.eat(b'[') {
+                Some(r.key(true, 1)?)
+            } else {
+                let save = r.i;
+                match r.name() {
+                    Some(n) if r.eat(b'=') => Some(Key::Str(n.to_string())),
+                    _ => {
+                        r.i = save;
+                        None
+                    }
+                }
+            };
+            r.value(false, 1)?;
+            let more = r.eat(b',') || r.eat(b';');
+            if matches!(&k, Some(Key::Str(s)) if s == key) {
+                cuts.push((start, r.i));
+            }
+            if !more {
+                if !r.eat(b'}') {
+                    return None;
+                }
+                break;
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    for (a, b) in cuts {
+        out.extend_from_slice(&bytes[at..a]);
+        at = b;
+    }
+    out.extend_from_slice(&bytes[at..]);
+    Some(out)
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The logs
 
@@ -510,7 +572,12 @@ pub enum Sent {
 }
 
 pub fn send(http: &reqwest::blocking::Client, server: &str, body: &Value) -> Sent {
-    let resp = match http.post(url(server)).header("content-type", "application/json").body(body.to_string()).send() {
+    send_to(http, &url(server), body)
+}
+
+/// POST a crowd batch (disenchants, finished auctions) to `url`.
+pub fn send_to(http: &reqwest::blocking::Client, url: &str, body: &Value) -> Sent {
+    let resp = match http.post(url).header("content-type", "application/json").body(body.to_string()).send() {
         Ok(r) => r,
         Err(e) => return Sent::Later(crate::health::Trouble::Unreachable(if e.is_timeout() { "timed out".into() } else { "can't reach the server".into() })),
     };
