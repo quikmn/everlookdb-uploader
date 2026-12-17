@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## v0.9.0 (2026-12-17)
 
 - How fast items sell: the Price Feed now also brings EverlookDB Auctions how many of an item sell a day on your auction house and how much of what is posted sells, from the auctions EverlookDB players posted. Your part goes without your name or characters, only the item, price and how it ended.
 - Your auction uploads no longer carry your income log; only the scans go up.
