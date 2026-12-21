@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.10.0 (2026-12-22)
+
+- High interest history: for the items you follow in EverlookDB Auctions' High interest list, the Price Feed now also brings every hourly price everlookdb.com has from the last 35 days, from players' scans and Blizzard's hourly data. The charts then show the hours you weren't online too. Only the item IDs are asked for; nothing about you is sent.
+
 ## v0.9.0 (2026-12-17)
 
 - How fast items sell: the Price Feed now also brings EverlookDB Auctions how many of an item sell a day on your auction house and how much of what is posted sells, from the auctions EverlookDB players posted. Your part goes without your name or characters, only the item, price and how it ended.

@@ -12,6 +12,7 @@ mod giveaway;
 mod github;
 mod health;
 mod icons;
+mod interest;
 mod inventory;
 mod manager;
 mod ours;

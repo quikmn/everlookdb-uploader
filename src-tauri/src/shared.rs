@@ -869,6 +869,10 @@ pub struct Poller {
     /// the players' sale rates (SaleRates.lua), and when they were last asked
     rates: Option<Odds>,
     rates_asked: Option<Instant>,
+    /// the High interest items' hourly history (Interest.lua), the item IDs it was asked for and when
+    interest: Option<Odds>,
+    interest_ids: Vec<u32>,
+    interest_asked: Option<Instant>,
     /// the houses the site fills hourly by itself (`hourly`), from the last list
     hourly: BTreeSet<String>,
     /// houses we hold that the site stopped listing or answered 404 for, and since when (unix seconds)
@@ -941,6 +945,9 @@ impl Poller {
             odds_asked: None,
             rates: None,
             rates_asked: None,
+            interest: None,
+            interest_ids: vec![],
+            interest_asked: None,
             hourly: BTreeSet::new(),
             absent: BTreeMap::new(),
             beat_at: None,
@@ -986,7 +993,52 @@ impl Poller {
         if let Some(r) = &self.rates {
             out.push((RATES.file, r.lua.as_str()));
         }
+        if let Some(i) = &self.interest {
+            out.push((crate::interest::FILE, i.lua.as_str()));
+        }
         out
+    }
+
+    /// The High interest items' hourly history (interest.rs): asked every LIST_EVERY, and at once when the list of
+    /// followed items changed; one request per house the player uses. Whether the file changed.
+    fn interest(&mut self, forever: &Path, keys: &[String]) -> bool {
+        let ids = crate::interest::collect(forever);
+        if ids.is_empty() {
+            self.interest_ids.clear();
+            return self.interest.take().is_some();
+        }
+        if ids == self.interest_ids && self.interest_asked.is_some_and(|t| t.elapsed() < LIST_EVERY) {
+            return false;
+        }
+        self.interest_asked = Some(Instant::now());
+        let mut answers = vec![];
+        for key in keys.iter().filter(|k| key_ok(k)) {
+            for chunk in ids.chunks(crate::interest::PER_ASK) {
+                let list: Vec<String> = chunk.iter().map(|i| i.to_string()).collect();
+                let url = format!("{}/api/v1/auctions/house/{key}/history?ids={}&days={}", self.server, list.join(","), crate::interest::DAYS);
+                match get(&self.http, &url, None) {
+                    Ok(a) if a.code == 200 => {
+                        if let Ok(v) = serde_json::from_slice::<Value>(&a.body) {
+                            answers.push(v);
+                        }
+                    }
+                    // an older server without the endpoint, or a house it doesn't have: nothing to add
+                    Ok(_) => {}
+                    Err(e) => {
+                        config::log(&format!("price feed: High interest history not fetched ({}); trying again in 15 min", e.msg));
+                        return false;
+                    }
+                }
+            }
+        }
+        self.interest_ids = ids;
+        let lua = crate::interest::file_lua(MARK, &answers, unix_now());
+        let changed = self.interest.as_ref().map(|o| &o.lua) != lua.as_ref();
+        if changed {
+            config::log(&format!("price feed: High interest history for {} items", self.interest_ids.len()));
+        }
+        self.interest = lua.map(|lua| Odds { lua, etag: None });
+        changed
     }
 
     /// One crowd file, asked every LIST_EVERY with its ETag; whether it changed.
@@ -1194,6 +1246,7 @@ impl Poller {
         if error.as_ref().is_none_or(|e| !e.stop) {
             changed |= self.crowd(&ODDS);
             changed |= self.crowd(&RATES);
+            changed |= self.interest(forever, &keys);
         }
         let extras = self.extras();
         let extra_names: Vec<String> = extras.iter().map(|(f, _)| f.to_string()).collect();
