@@ -84,6 +84,10 @@ try {
     Check 'quoting' ((ConvertTo-CommandLine @('a', 'b c', 'd"e', 'C:\x y\', '', '--')) -ceq 'a "b c" "d\"e" "C:\x y\\" "" --')
     $r = Invoke-Limited -FilePath "$env:SystemRoot\System32\cmd.exe" -Arguments @('/d', '/c', 'echo one& echo two& exit 5') -Seconds 30 -Capture
     Check 'exit code and last line' ($r.ExitCode -eq 5 -and $r.LastLine -eq 'two' -and -not $r.TimedOut) ($r | Out-String)
+    $r = Invoke-Limited -FilePath "$env:SystemRoot\System32\cmd.exe" -Arguments @('/d', '/c', 'echo closing line& echo a note 1>&2') -Seconds 30 -Capture
+    Check 'the last line is the one on standard output; notes on standard error are kept in the output' ($r.LastLine -eq 'closing line' -and $r.Output -like '*a note*') ($r | Out-String)
+    $r = Invoke-Limited -FilePath "$env:SystemRoot\System32\cmd.exe" -Arguments @('/d', '/c', 'echo only an error 1>&2& exit 3') -Seconds 30 -Capture
+    Check 'with nothing on standard output, the last error line is the last line' ($r.ExitCode -eq 3 -and $r.LastLine -eq 'only an error') ($r | Out-String)
     $r = Invoke-Limited -FilePath "$env:SystemRoot\System32\cmd.exe" -Arguments @('/d', '/c', 'ping -n 60 127.0.0.1 >nul') -Seconds 2 -Capture
     Check 'a program over its limit is stopped' ($r.TimedOut -and $null -eq $r.ExitCode -and $r.Seconds -lt 20) ($r | Out-String)
     $r = Invoke-Limited -FilePath "$env:SystemRoot\System32\cmd.exe" -Arguments @('/d', '/c', 'set /p x=answer: & echo after') -Seconds 20 -Capture
