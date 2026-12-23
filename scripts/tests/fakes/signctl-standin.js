@@ -22,7 +22,7 @@ const meaning = {
   16: 'Out of time.', 17: 'No signed-in Windows desktop.', 18: 'A file could not be signed.',
 }
 function log(entry) {
-  if (process.env.STANDIN_LOG) appendFileSync(process.env.STANDIN_LOG, JSON.stringify({ tool: 'signctl', command, ...entry }) + '\n')
+  if (process.env.STANDIN_LOG) appendFileSync(process.env.STANDIN_LOG, JSON.stringify({ time: new Date().toISOString().slice(11, 19), tool: 'signctl', command, ...entry }) + '\n')
 }
 function end(code, line) { console.log(line); process.exit(code) }
 function sleep(seconds) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, seconds * 1000) }
